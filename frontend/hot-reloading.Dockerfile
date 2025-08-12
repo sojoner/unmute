@@ -26,6 +26,9 @@ ENV NEXT_PUBLIC_IN_DOCKER=true
 HEALTHCHECK --start-period=15s \
     CMD curl --fail http://localhost:3000/ || exit 1
 
-# The source code will be mounted as a volume, so no need to copy it here
-# Default command to run the development server with hot reloading
+# Copy source code into container since we can't mount from local to remote Docker host
+COPY src/ ./src/
+COPY next.config.ts tsconfig.json ./
+
+# Default command to run the development server
 CMD ["pnpm", "dev"]

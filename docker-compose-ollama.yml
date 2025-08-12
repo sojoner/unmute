@@ -1,0 +1,145 @@
+# Docker Compose configuration for Ollama integration
+# This setup uses external Ollama server with defaults for quick setup
+# 
+# Default Values:
+# - EXTERNAL_IP: 192.168.178.70 (can be overridden)
+# - HUGGING_FACE_HUB_TOKEN: (empty - you MUST provide this)
+#
+# Prerequisites:
+# 1. Set HUGGING_FACE_HUB_TOKEN environment variable (required)
+# 2. Optionally set EXTERNAL_IP if different from default
+# 3. Make sure Ollama is running with llama3.2:1b model at the specified host
+#
+# Quick start (using defaults):
+#   export HUGGING_FACE_HUB_TOKEN=hf_your_token_here
+#   docker --context bm3090 compose -f docker-compose-ollama.yml up --build
+#
+# Custom IP (override default):
+#   export HUGGING_FACE_HUB_TOKEN=hf_your_token_here
+#   export EXTERNAL_IP=your.custom.ip.here
+#   docker --context bm3090 compose -f docker-compose-ollama.yml up --build
+#
+# Access URLs (with default IP 192.168.178.70):
+# - Main Web UI:    http://192.168.178.70:3090
+# - Backend API:    http://192.168.178.70:3091
+# - TTS Service:    http://192.168.178.70:3092
+# - STT Service:    http://192.168.178.70:3093
+# - Health Check:   http://192.168.178.70:3091/v1/health
+services:
+  traefik:
+    image: traefik:v3.3.1
+    command:
+      # Swarm provider configuration
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+
+      # This is set up for HTTP. If you want HTTPS support for production, use Docker Swarm
+      # (check out swarm-deploy.yml) or ask ChatGPT to modify this file for you.
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "3090:80"  # Map to external port 3090 on remote host
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+
+  frontend:
+    image: unmute-frontend:latest
+    build:
+      context: frontend/
+      dockerfile: hot-reloading.Dockerfile
+    # No volume mounts needed - source code is copied into container during build
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.frontend.rule=PathPrefix(`/`)"
+      - "traefik.http.routers.frontend.entrypoints=web"
+      - "traefik.http.services.frontend.loadbalancer.server.port=3000"
+      - "traefik.http.routers.frontend.priority=10" # lowest priority
+
+  backend:
+    image: unmute-backend:latest
+    build:
+      context: ./
+      target: hot-reloading
+    ports:
+      - "3091:80"  # Direct access to backend API
+    # No volume mounts needed - source code is copied into container during build
+    environment:
+      - KYUTAI_STT_URL=ws://stt:8080
+      - KYUTAI_TTS_URL=ws://tts:8080
+      - KYUTAI_LLM_URL=http://host.docker.internal:11434
+      #- KYUTAI_LLM_MODEL=llama3.2:1b
+      - KYUTAI_LLM_MODEL=gpt-oss:20b
+      - KYUTAI_LLM_API_KEY=ollama
+      - EXTERNAL_IP=${EXTERNAL_IP:-192.168.178.70}
+      - NEWSAPI_API_KEY=$NEWSAPI_API_KEY
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.backend.rule=PathPrefix(`/api`)"
+      - "traefik.http.routers.backend.middlewares=strip-api"
+      - "traefik.http.middlewares.strip-api.replacepathregex.regex=^/api/(.*)"
+      - "traefik.http.middlewares.strip-api.replacepathregex.replacement=/$$1"
+      - "traefik.http.routers.backend.entrypoints=web"
+      - "traefik.http.services.backend.loadbalancer.server.port=80"
+      - "traefik.http.routers.backend.priority=100" # higher priority than frontend
+      - "prometheus-port=80"
+
+  tts:
+    image: moshi-server:latest
+    command: ["worker", "--config", "configs/tts.toml"]
+    build:
+      context: services/moshi-server
+      dockerfile: public.Dockerfile
+      args:
+        - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
+    ports:
+      - "3092:8080"  # Direct access to TTS service
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
+    volumes:
+      - ./volumes/hf-cache:/root/.cache/huggingface
+      - ./volumes/cargo-registry-tts:/root/.cargo/registry
+      - ./volumes/tts-target:/app/target
+      - ./volumes/uv-cache:/root/.cache/uv
+      - /tmp/models/:/models
+      - ./volumes/tts-logs:/logs
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  stt:
+    image: moshi-server:latest
+    command: ["worker", "--config", "configs/stt.toml"]
+    build:
+      context: services/moshi-server
+      dockerfile: public.Dockerfile
+      args:
+        - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
+    ports:
+      - "3093:8080"  # Direct access to STT service
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
+    volumes:
+      - ./volumes/hf-cache:/root/.cache/huggingface
+      - ./volumes/cargo-registry-stt:/root/.cargo/registry
+      - ./volumes/stt-target:/app/target
+      - ./volumes/uv-cache:/root/.cache/uv
+      - /tmp/models/:/models
+      - ./volumes/stt-logs:/logs
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # LLM service removed - using external Ollama at 192.168.178.70:11434
+  # STT and TTS services still use GPU resources below
+
+networks:
+  default:

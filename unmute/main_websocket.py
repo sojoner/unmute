@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import logging
+import os
 from functools import cache, partial
 from typing import Annotated
 
@@ -79,8 +80,13 @@ ClientEventAdapter = TypeAdapter(
     Annotated[ora.ClientEvent, Field(discriminator="type")]
 )
 
-# Allow CORS for local development
-CORS_ALLOW_ORIGINS = ["http://localhost", "http://localhost:3000"]
+# Allow CORS for local development and remote deployment
+CORS_ALLOW_ORIGINS = [
+    "http://localhost", 
+    "http://localhost:3000",
+    "http://192.168.178.70:3090",  # External IP access
+    f"http://{os.getenv('EXTERNAL_IP', '192.168.178.70')}:3090"  # Dynamic external IP
+]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ALLOW_ORIGINS,
